@@ -1,0 +1,12 @@
+[package]
+name = "mouse-tail"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSError", "NSEnumerator", "NSDate", "NSData", "NSGeometry", "NSNotification", "NSObject", "NSRunLoop", "NSString", "NSTimer", "NSUserDefaults"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAlert", "block2", "NSApplication", "NSImage", "NSAppearance", "NSBezierPath", "NSButton", "NSColor", "NSColorPanel", "NSColorSpace", "NSPanel", "NSControl", "NSCell", "NSEvent", "NSGraphics", "NSGraphicsContext", "objc2-core-graphics", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGContext", "CGColorSpace", "CGGradient", "CGPath"] }
+block2 = "0.6.2"
