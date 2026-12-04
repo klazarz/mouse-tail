@@ -29,7 +29,7 @@ impl Trail {
     }
 
     pub fn sample(&mut self, p: NSPoint, now: Instant) {
-        self.color_epoch.get_or_insert(now);
+        self.start_color_clock(now);
         let fade = Duration::from_millis(self.settings.fade_ms);
         while self
             .points
@@ -81,7 +81,11 @@ impl Trail {
         }
     }
 
-    fn color_at_sample(&self, at: Instant) -> [f64; 3] {
+    pub(crate) fn start_color_clock(&mut self, now: Instant) {
+        self.color_epoch.get_or_insert(now);
+    }
+
+    pub(crate) fn color_at_sample(&self, at: Instant) -> [f64; 3] {
         let elapsed = at.saturating_duration_since(self.color_epoch.unwrap_or(at));
         self.settings
             .color_at(self.dark, elapsed.as_millis() as u64)

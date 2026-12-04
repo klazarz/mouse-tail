@@ -1,4 +1,8 @@
 mod login;
+mod outline;
+mod window_drag;
+use outline::Outline;
+use window_drag::WindowDrag;
 mod settings;
 mod trail;
 use settings::{Preset, Settings};
@@ -31,6 +35,7 @@ const LOGIN_ITEM_TAG: isize = 101;
 struct CanvasState {
     trail: Rc<RefCell<Trail>>,
     origin: NSPoint,
+    outline: Rc<RefCell<Outline>>,
 }
 
 define_class!(
@@ -54,7 +59,10 @@ define_class!(
         fn draw(&self, dirty: NSRect) {
             // Clear expired pixels even when the new trail is empty.
             NSRectFillUsingOperation(dirty, NSCompositingOperation::Clear);
-            self.ivars().trail.borrow().draw(self.ivars().origin, Instant::now());
+            let now = Instant::now();
+            let trail = self.ivars().trail.borrow();
+            trail.draw(self.ivars().origin, now);
+            self.ivars().outline.borrow().draw(self.ivars().origin, &trail, now);
         }
     }
 );
@@ -66,11 +74,17 @@ struct Overlay {
 }
 
 impl Overlay {
-    fn new(mtm: MainThreadMarker, frame: NSRect, trail: Rc<RefCell<Trail>>) -> Self {
+    fn new(
+        mtm: MainThreadMarker,
+        frame: NSRect,
+        trail: Rc<RefCell<Trail>>,
+        outline: Rc<RefCell<Outline>>,
+    ) -> Self {
         let local = NSRect::new(NSPoint::default(), frame.size);
         let allocated = Canvas::alloc(mtm).set_ivars(CanvasState {
             trail,
             origin: frame.origin,
+            outline,
         });
         let view: Retained<Canvas> = unsafe { msg_send![super(allocated), initWithFrame: local] };
         let window = unsafe {
@@ -125,6 +139,10 @@ struct State {
     trail: Rc<RefCell<Trail>>,
     overlays: RefCell<Vec<Overlay>>,
     paused: Cell<bool>,
+    window_drag: RefCell<Option<WindowDrag>>,
+    outline: Rc<RefCell<Outline>>,
+    primary_top: Cell<f64>,
+    outline_timer: RefCell<Option<Retained<NSTimer>>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     idle: Cell<bool>,
     last_pointer: Cell<NSPoint>,
@@ -152,14 +170,19 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn launched(&self, _: &NSNotification) {
             self.apply_preset(Preset::load());
-            self.setup_menu();
             self.rebuild();
             self.wait_for_motion();
+            if NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("commandDragWindows"))
+                && window_drag::trusted(false) {
+                let _ = self.start_window_drag();
+            }
+            self.setup_menu();
         }
 
         #[unsafe(method(applicationWillTerminate:))]
         fn terminating(&self, _: &NSNotification) {
             self.stop_tracking();
+            self.stop_window_drag();
         }
 
         #[unsafe(method(applicationDidChangeScreenParameters:))]
@@ -190,6 +213,28 @@ define_class!(
             if point == previous && after.is_none() {
                 self.wait_for_motion();
             }
+        }
+
+        #[unsafe(method(redrawOutline:))]
+        fn redraw_outline(&self, _: &NSTimer) { self.invalidate_outline(); }
+
+        #[unsafe(method(toggleWindowDrag:))]
+        fn toggle_window_drag(&self, item: &NSMenuItem) {
+            let enabled = self.ivars().window_drag.borrow().is_some();
+            if enabled {
+                self.stop_window_drag();
+            } else {
+                if !window_drag::trusted(true) {
+                    self.drag_message("Allow Mouse Tail in System Settings → Privacy & Security → Accessibility. Then choose Move Windows with ⌘-Drag again.");
+                    return;
+                }
+                if let Err(message) = self.start_window_drag() {
+                    self.drag_message(message);
+                    return;
+                }
+            }
+            item.setState(isize::from(!enabled));
+            NSUserDefaults::standardUserDefaults().setBool_forKey(!enabled, ns_string!("commandDragWindows"));
         }
 
         #[unsafe(method(toggleLogin:))]
@@ -271,6 +316,72 @@ define_class!(
 );
 
 impl Controller {
+    fn drag_message(&self, text: &str) {
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(ns_string!("Move Windows with ⌘-Drag"));
+        alert.setInformativeText(&NSString::from_str(text));
+        alert.runModal();
+    }
+
+    fn start_window_drag(&self) -> Result<(), &'static str> {
+        let controller = Weak::from(self);
+        let drag = WindowDrag::start(move |frame| {
+            if let Some(controller) = controller.load() {
+                controller.set_outline(frame);
+            }
+        })?;
+        *self.ivars().window_drag.borrow_mut() = Some(drag);
+        Ok(())
+    }
+
+    fn stop_window_drag(&self) {
+        self.ivars().window_drag.borrow_mut().take();
+        self.set_outline(None);
+    }
+
+    fn invalidate_outline(&self) {
+        let state = self.ivars();
+        let damage = state
+            .outline
+            .borrow()
+            .damage(state.trail.borrow().settings.width);
+        for overlay in state.overlays.borrow().iter() {
+            for rect in damage {
+                overlay.invalidate(rect);
+            }
+        }
+    }
+
+    fn set_outline(&self, frame: Option<NSRect>) {
+        let state = self.ivars();
+        self.invalidate_outline();
+        state
+            .outline
+            .borrow_mut()
+            .set_frame(frame, state.primary_top.get());
+        self.invalidate_outline();
+        if frame.is_some() && state.trail.borrow().settings.animated {
+            state.trail.borrow_mut().start_color_clock(Instant::now());
+            if state.outline_timer.borrow().is_none() {
+                // AppKit runs redrawOutline: on this main-thread controller.
+                let timer = unsafe {
+                    let timer = NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
+                        1.0 / 30.0,
+                        self,
+                        sel!(redrawOutline:),
+                        None,
+                        true,
+                    );
+                    NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+                    timer
+                };
+                *state.outline_timer.borrow_mut() = Some(timer);
+            }
+        } else if let Some(timer) = state.outline_timer.borrow_mut().take() {
+            timer.invalidate();
+        }
+    }
+
     fn schedule_timer(&self, interval: Duration) {
         self.cancel_timer();
         // Both the run loop and the tick: target belong to the main thread.
@@ -367,11 +478,17 @@ impl Controller {
         for old in overlays.drain(..) {
             old.window.close();
         }
-        for screen in NSScreen::screens(self.mtm()).iter() {
+        let screens = NSScreen::screens(self.mtm());
+        if let Some(primary) = screens.firstObject() {
+            let frame = primary.frame();
+            state.primary_top.set(frame.origin.y + frame.size.height);
+        }
+        for screen in screens.iter() {
             overlays.push(Overlay::new(
                 self.mtm(),
                 screen.frame(),
                 state.trail.clone(),
+                state.outline.clone(),
             ));
         }
     }
@@ -535,6 +652,15 @@ impl Controller {
                 sel!(setFade:),
             );
             menu.addItem(&NSMenuItem::separatorItem(mtm));
+            let move_item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                ns_string!("Move Windows with ⌘-Drag"),
+                Some(sel!(toggleWindowDrag:)),
+                ns_string!(""),
+            );
+            move_item.setTarget(Some(self));
+            move_item.setState(isize::from(self.ivars().window_drag.borrow().is_some()));
+            menu.addItem(&move_item);
             let login_item = NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
                 ns_string!("Start at Login"),

@@ -21,6 +21,12 @@ On macOS 13 or later, select **Start at Login** to launch Mouse Tail when you si
 
 Mouse Tail samples at 20 ms while tracking movement. Once the trail disappears, it waits for mouse movement with a slower fallback check. **Pause** stops the tracking timer and removes the movement monitors.
 
+## Move windows with Command-drag
+
+Choose **Move Windows with ⌘-Drag** from the mouse-head menu to enable it. On first use, allow Mouse Tail under **System Settings → Privacy & Security → Accessibility**, then choose the menu item again. Hold Command and press the left mouse button inside a movable window. A border in your current trail style identifies the window. Drag to move it and release to hide the border. Aurora cycles while the border is visible.
+
+An ordinary Command-click still goes to the app. A Command-drag inside an eligible window takes precedence over that app’s drag gesture. Turn off **Move Windows with ⌘-Drag** when you want to move a Finder file between drives or rearrange toolbar items. Windows that an app does not expose as movable through macOS Accessibility may not support this gesture.
+
 ## Try it
 
 - Click text, select it by dragging, and switch between apps with the trail running.
